@@ -27,8 +27,25 @@ export interface AiMemoryMatch extends AiMemory {
   score: number;
 }
 
-export interface MemoryAddOptions {
-  /** Service key only: `type:id`, e.g. `user:<id>`, `agent:support`. Signed-in users are always `user:<their id>`. */
+/** `metadata.trust` (and the search `trust` filter): a lowercase word such as `user`, `tool` or `web`. */
+export type AiTrust = string | string[];
+
+/**
+ * A vector you computed with your own (e.g. local) embedding model. The server
+ * then calls no model provider and charges nothing. Search compares only
+ * vectors of the same `model` and size, so switching models means re-sending.
+ */
+export interface ClientEmbedding {
+  /** 1–2000 finite numbers, not all zeros. Needs `model`. */
+  embedding?: number[];
+  /** The model that produced the vector (names the vector space), e.g. `nomic-embed-text-v1.5`. */
+  model?: string;
+  /** Checked against the vector length. */
+  dims?: number;
+}
+
+export interface MemoryAddOptions extends ClientEmbedding {
+  /** Service key only: `type:id`, e.g. `user:<id>`, `agent:support`. Signed-in users are always `user:<their id>`; device and phone tokens default to `owner:<owner id>`. */
   subject?: string;
   /** fact (default), preference, episode, summary, or your own word. */
   kind?: string;
@@ -36,10 +53,51 @@ export interface MemoryAddOptions {
   importance?: number;
   /** ISO date; the memory is deleted after it. */
   expiresAt?: string | null;
+  /** `trust` is reserved: a lowercase word (`^[a-z][a-z0-9_-]{0,31}$`). */
   metadata?: Record<string, unknown>;
   sourceThreadId?: string;
   /** Update a near-identical memory (cosine ≥ 0.92) instead of adding one. Default true. */
   dedupe?: boolean;
+}
+
+/** One item of {@link MemoryClient.addMany}. */
+export interface MemoryAddItem extends MemoryAddOptions {
+  content: string;
+}
+
+export interface MemorySearchOptions {
+  subject?: string;
+  /** 1–50, default 5. */
+  k?: number;
+  kind?: string;
+  minSimilarity?: number;
+  /** Only memories whose `metadata.trust` is this word (or one of these words). */
+  trust?: AiTrust;
+  /** Your own query vector; `query` text is then optional. Needs `model`. */
+  queryEmbedding?: number[];
+  /** The model of `queryEmbedding`. */
+  model?: string;
+  dims?: number;
+}
+
+/** One query of {@link MemoryClient.searchMany}: `query` text, `queryEmbedding`, or both. */
+export interface MemorySearchItem extends MemorySearchOptions {
+  query?: string;
+}
+
+export interface MemorySearchResult {
+  results: AiMemoryMatch[];
+  /** true = the model provider was down and keyword search answered. */
+  degraded: boolean;
+  model: string | null;
+}
+
+export interface MemoryUpdatePatch extends ClientEmbedding {
+  content?: string;
+  kind?: string;
+  importance?: number;
+  expiresAt?: string | null;
+  metadata?: Record<string, unknown>;
 }
 
 /**
@@ -50,6 +108,10 @@ export interface MemoryAddOptions {
  * ```ts
  * await client.memory.add('Prefers vegetarian recipes', { kind: 'preference' });
  * const { data } = await client.memory.search('what should I cook?');
+ *
+ * // Your own embeddings (no provider call, nothing charged):
+ * await client.memory.add('Prefers tea', { embedding: vec, model: 'nomic-embed-text-v1.5' });
+ * await client.memory.search({ queryEmbedding: q, model: 'nomic-embed-text-v1.5', trust: 'user' });
  * ```
  */
 export class MemoryClient {
@@ -59,14 +121,38 @@ export class MemoryClient {
     return `/api/project/${this.client.getProjectSlug()}/ai/v1/memory${p}`;
   }
 
-  /** Remember something. `deduped: true` means an existing near-identical memory was updated. */
+  /**
+   * Remember something. `deduped: true` means an existing near-identical memory was updated.
+   * Pass `embedding` + `model` to use your own vector.
+   */
   add(content: string, options: MemoryAddOptions = {}): Promise<ApiResult<{ memory: AiMemory; deduped: boolean }>> {
     return this.client.request(this.path(), { method: 'POST', body: { content, ...options } });
   }
 
-  /** Most relevant memories. `degraded: true` = the model provider was down and keyword search answered. */
-  search(query: string, options: { subject?: string; k?: number; kind?: string; minSimilarity?: number } = {}): Promise<ApiResult<{ results: AiMemoryMatch[]; degraded: boolean; model: string | null }>> {
-    return this.client.request(this.path('/search'), { method: 'POST', body: { query, ...options } });
+  /**
+   * Most relevant memories. `degraded: true` = the model provider was down and keyword search answered.
+   * With `queryEmbedding` + `model` the text is optional: `search({ queryEmbedding, model })`
+   * or `search(null, { queryEmbedding, model })`.
+   */
+  search(query: string | null | undefined, options?: MemorySearchOptions): Promise<ApiResult<MemorySearchResult>>;
+  search(options: MemorySearchItem): Promise<ApiResult<MemorySearchResult>>;
+  search(queryOrOptions: string | null | undefined | MemorySearchItem, options: MemorySearchOptions = {}): Promise<ApiResult<MemorySearchResult>> {
+    return this.client.request(this.path('/search'), { method: 'POST', body: searchBody(queryOrOptions, options) });
+  }
+
+  /** Up to 100 memories in one call (each counts against the memory quota). An invalid item fails the whole call with `400 "item <i>: …"`. */
+  addMany(items: MemoryAddItem[]): Promise<ApiResult<{ results: Array<{ memory: AiMemory; deduped: boolean }> }>> {
+    return this.client.request(this.path('/batch/add'), { method: 'POST', body: { items } });
+  }
+
+  /** Up to 20 searches in one call; `results[i]` answers `queries[i]`. */
+  searchMany(queries: MemorySearchItem[]): Promise<ApiResult<{ results: MemorySearchResult[] }>> {
+    return this.client.request(this.path('/batch/search'), { method: 'POST', body: { queries } });
+  }
+
+  /** Delete memories by id (up to 500) and/or whole subjects (up to 20; users and agents only their own). */
+  forgetMany(target: { ids?: string[]; subjects?: string[] }): Promise<ApiResult<{ deleted: number }>> {
+    return this.client.request(this.path('/batch/forget'), { method: 'POST', body: target });
   }
 
   list(options: { subject?: string; kind?: string; limit?: number; offset?: number } = {}): Promise<ApiResult<{ memories: AiMemory[]; total: number }>> {
@@ -77,7 +163,8 @@ export class MemoryClient {
     return this.client.request(this.path(`/${encodeURIComponent(id)}`));
   }
 
-  update(id: string, patch: { content?: string; kind?: string; importance?: number; expiresAt?: string | null; metadata?: Record<string, unknown> }): Promise<ApiResult<AiMemory>> {
+  /** `embedding` + `model` only together with new `content`. */
+  update(id: string, patch: MemoryUpdatePatch): Promise<ApiResult<AiMemory>> {
     return this.client.request(this.path(`/${encodeURIComponent(id)}`), { method: 'PATCH', body: patch });
   }
 
@@ -146,6 +233,41 @@ export interface AiSearchResult {
 
 export type DocumentSource = { text: string } | { url: string } | { storage: { bucket: string; path: string } };
 
+/** A chunk you split and embedded yourself (see {@link CollectionRef.addChunks}). */
+export interface ClientChunk {
+  content: string;
+  embedding: number[];
+  /** Chunk metadata, e.g. `{ trust: 'user' }`. */
+  metadata?: Record<string, unknown>;
+}
+
+export interface AddChunksOptions {
+  /** The embedding model of every chunk. The first client chunks fix the collection's model; another model answers 409. */
+  model: string;
+  /** Checked against each vector's length. */
+  dims?: number;
+  title?: string;
+  metadata?: Record<string, unknown>;
+  /** Service key only: the user who owns (and alone can read) this document. */
+  ownerUserId?: string;
+}
+
+export interface CollectionSearchOptions {
+  /** 1–50, default 8. */
+  k?: number;
+  /** Vector + keyword (default); `false` = vector only. */
+  hybrid?: boolean;
+  /** Documents whose metadata contains this object. */
+  filter?: Record<string, unknown>;
+  minSimilarity?: number;
+  /** Only chunks (or their document) whose `metadata.trust` is this word (or one of these words). */
+  trust?: AiTrust;
+  /** Your own query vector; `query` text is then optional. Needs `model` (the collection's). */
+  queryEmbedding?: number[];
+  model?: string;
+  dims?: number;
+}
+
 export interface IngestOptions {
   title?: string;
   metadata?: Record<string, unknown>;
@@ -174,6 +296,18 @@ export class CollectionRef {
     return this.waitFor(res.data.id, typeof wait === 'object' ? wait : {});
   }
 
+  /**
+   * Add a document from chunks you embedded yourself (1–500; the body limit is 2 MB).
+   * It is `ready` at once; the server calls no provider and charges nothing.
+   *
+   * ```ts
+   * await kb.addChunks([{ content: 'Refunds take 5 days', embedding: vec }], { model: 'nomic-embed-text-v1.5', title: 'FAQ' });
+   * ```
+   */
+  addChunks(chunks: ClientChunk[], options: AddChunksOptions): Promise<ApiResult<AiDocument>> {
+    return this.client.request<AiDocument>(this.path('/documents'), { method: 'POST', body: { chunks, ...options } });
+  }
+
   /** Poll a document until it is `ready` or `failed`. */
   async waitFor(documentId: string, { timeoutMs = 120_000, intervalMs = 1_000 }: { timeoutMs?: number; intervalMs?: number } = {}): Promise<ApiResult<AiDocument>> {
     const until = Date.now() + timeoutMs;
@@ -185,9 +319,14 @@ export class CollectionRef {
     }
   }
 
-  /** Hybrid search (vector + keyword). `hybrid: false` is vector only; `filter` matches document metadata. */
-  search(query: string, options: { k?: number; hybrid?: boolean; filter?: Record<string, unknown>; minSimilarity?: number } = {}): Promise<ApiResult<{ results: AiSearchResult[]; model: string | null }>> {
-    return this.client.request(this.path('/search'), { method: 'POST', body: { query, ...options } });
+  /**
+   * Hybrid search (vector + keyword). `hybrid: false` is vector only; `filter` matches document metadata.
+   * With your own vector: `search({ queryEmbedding, model })` or `search('text', { queryEmbedding, model })`.
+   */
+  search(query: string | null | undefined, options?: CollectionSearchOptions): Promise<ApiResult<{ results: AiSearchResult[]; model: string | null }>>;
+  search(options: CollectionSearchOptions & { query?: string }): Promise<ApiResult<{ results: AiSearchResult[]; model: string | null }>>;
+  search(queryOrOptions: string | null | undefined | (CollectionSearchOptions & { query?: string }), options: CollectionSearchOptions = {}): Promise<ApiResult<{ results: AiSearchResult[]; model: string | null }>> {
+    return this.client.request(this.path('/search'), { method: 'POST', body: searchBody(queryOrOptions, options) });
   }
 
   listDocuments(options: { status?: AiDocument['status']; limit?: number; offset?: number } = {}): Promise<ApiResult<{ documents: AiDocument[]; total: number }>> {
@@ -457,6 +596,12 @@ export interface AiTrace {
   status: 'ok' | 'error';
   error: string | null;
   created_at: string;
+}
+
+/** `search('text', opts)`, `search(null, opts)` or `search({ query?, ...opts })` → the request body. */
+function searchBody<O extends object>(queryOrOptions: string | null | undefined | (O & { query?: string }), options: O): Record<string, unknown> {
+  if (queryOrOptions !== null && typeof queryOrOptions === 'object') return { ...queryOrOptions };
+  return typeof queryOrOptions === 'string' ? { query: queryOrOptions, ...options } : { ...(options as Record<string, unknown>) };
 }
 
 function query(o: Record<string, unknown>): string {

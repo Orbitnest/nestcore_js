@@ -192,6 +192,25 @@ const { data } = await client.db.from('articles').eq('published', true).semantic
 
 See https://nestcore.io/docs/memory-api, /docs/collections, /docs/threads and /docs/embeddings.
 
+#### Your own embeddings, trust and batches
+
+Memory and collections also take vectors from your own (e.g. local) embedding model; the server then calls no provider and charges nothing. Search compares only vectors of the same `model` and size.
+
+```ts
+const model = 'nomic-embed-text-v1.5';
+await client.memory.add('Prefers tea', { embedding: vec, model, metadata: { trust: 'user' } });
+await client.memory.search({ queryEmbedding: q, model, trust: ['user', 'tool'] }); // text query optional
+
+// Batches: up to 100 adds, 20 searches, 500 ids / 20 subjects per call
+await client.memory.addMany([{ content: 'a', embedding: va, model }, { content: 'b', embedding: vb, model }]);
+const { data: batch } = await client.memory.searchMany([{ queryEmbedding: q1, model }, { query: 'tea' }]);
+await client.memory.forgetMany({ ids: ['…'], subjects: ['owner:…'] });
+
+// A collection document from chunks you embedded (ready at once; the first chunks fix the collection's model)
+await client.collections.from('notes').addChunks([{ content: 'Refunds take 5 days', embedding: v }], { model, title: 'FAQ' });
+await client.collections.from('notes').search({ queryEmbedding: q, model, trust: 'user' });
+```
+
 ## Realtime
 
 Browsers can't set WebSocket request headers, so the API key is sent via the
