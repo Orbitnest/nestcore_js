@@ -24,7 +24,7 @@ export * from './lib/ai';
 export * from './lib/ai-data';
 export { generateTypes, type GenerateTypesOptions } from './lib/typegen';
 export { validatePath, sanitizePath, validateRequired } from './lib/validation';
-export { NestCoreError, OrbitNestError, unwrap, AuthLimitCodes, ProjectErrorCodes } from './lib/errors';
+export { NestCoreError, OrbitNestError, unwrap, AuthLimitCodes, ProjectErrorCodes, type CreditsExhaustedReason, type CreditsExhaustedDetails } from './lib/errors';
 export { isMfaChallenge, type MfaChallenge, type MfaFactor } from './lib/auth';
 export {
   type StorageAdapter,

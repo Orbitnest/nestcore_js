@@ -61,7 +61,7 @@ export type AiStreamEvent =
   | { type: 'delta'; text: string }
   | ({ type: 'tool_call' } & AiToolCall)
   | { type: 'done'; model: string; tokensIn: number; tokensOut: number; costUsd: number; finishReason: string | null }
-  | { type: 'error'; code?: string; message: string; status?: number };
+  | { type: 'error'; code?: string; message: string; status?: number; details?: Record<string, unknown> };
 
 export interface AiEmbedResult {
   model: string;
@@ -76,6 +76,28 @@ export interface AiModel {
   provider: AiProviderId;
   kind: 'chat' | 'embed';
   default?: boolean;
+  /** `credits`: paid from the workspace's prepaid AI credit (no project key for this provider). */
+  source?: 'credits';
+}
+
+/**
+ * Whether this project's AI calls can be paid from its workspace's prepaid
+ * credit (when the project has no key of its own for a provider). A project's
+ * own key always wins.
+ */
+export interface AiCredits {
+  /** There is credit to spend now. */
+  available: boolean;
+  /** The workspace has bought credit at some point. */
+  active: boolean;
+  balanceUsd: number;
+  /** null = no monthly cap. */
+  monthlyCapUsd: number | null;
+  spentThisMonthUsd: number;
+  /** Providers the project has its own key for. */
+  ownKeys: AiProviderId[];
+  /** Providers the credit can pay for. */
+  creditProviders: AiProviderId[];
 }
 
 /**
@@ -99,6 +121,19 @@ export class AiClient {
 
   private path(p: string): string {
     return `/api/project/${this.client.getProjectSlug()}/ai/v1/${p}`;
+  }
+
+  /**
+   * Base URL of the OpenAI-compatible API (`chat/completions` with `stream`,
+   * `embeddings`, `models`) for any OpenAI client. Send the project key as the
+   * `apikey` header and the user's (or device's) access token as the API key:
+   *
+   * ```ts
+   * new OpenAI({ baseURL: client.ai.openaiBaseUrl, apiKey: accessToken, defaultHeaders: { apikey: anonKey } });
+   * ```
+   */
+  get openaiBaseUrl(): string {
+    return `${this.client.getBaseUrl()}/api/project/${this.client.getProjectSlug()}/ai/openai/v1`;
   }
 
   private body(o: AiChatOptions, stream: boolean) {
@@ -145,7 +180,7 @@ export class AiClient {
     }
     if (!res.ok || !res.body) {
       const data = await res.json().catch(() => null);
-      yield { type: 'error', code: data?.code, message: errorMessage(data, res.status), status: res.status };
+      yield { type: 'error', code: data?.code, message: errorMessage(data, res.status), status: res.status, ...(data && typeof data === 'object' ? { details: data } : {}) };
       return;
     }
     try {
@@ -160,7 +195,16 @@ export class AiClient {
     return this.client.request<AiEmbedResult>(this.path('embeddings'), { method: 'POST', body: { input, ...options } });
   }
 
-  /** Models the project can call with its saved provider keys. */
+  /**
+   * The workspace's prepaid AI credit as this project sees it. When a call is
+   * paid from credit and none is left, it fails with 402 `CREDITS_EXHAUSTED`
+   * (see `NestCoreError.isCreditsExhausted`, `reason` and `buyUrl`).
+   */
+  async credits(): Promise<ApiResult<AiCredits>> {
+    return this.client.request<AiCredits>(this.path('credits'));
+  }
+
+  /** Models the project can call with its saved provider keys (and, `source: 'credits'`, those its workspace's credit pays for). */
   async models(): Promise<ApiResult<AiModel[]>> {
     return this.client.request<AiModel[]>(this.path('models'));
   }

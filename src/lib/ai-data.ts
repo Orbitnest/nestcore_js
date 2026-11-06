@@ -460,7 +460,7 @@ export type ThreadRunEvent =
   | ({ type: 'tool_call' } & AiToolCall)
   | { type: 'tool_result'; id: string; name: string; result: unknown }
   | { type: 'done'; messageId: string; model: string; provider: string | null; tokensIn: number; tokensOut: number; costUsd: number }
-  | { type: 'error'; code?: string; message: string; status?: number };
+  | { type: 'error'; code?: string; message: string; status?: number; details?: Record<string, unknown> };
 
 export interface ThreadRunResult {
   messageId: string;
@@ -522,7 +522,7 @@ export class ThreadRef {
     }
     if (!res.ok || !res.body) {
       const data = await res.json().catch(() => null);
-      yield { type: 'error', code: data?.code, message: errorMessage(data, res.status), status: res.status };
+      yield { type: 'error', code: data?.code, message: errorMessage(data, res.status), status: res.status, ...(data && typeof data === 'object' ? { details: data } : {}) };
       return;
     }
     try {

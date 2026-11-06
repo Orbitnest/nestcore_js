@@ -211,6 +211,26 @@ await client.collections.from('notes').addChunks([{ content: 'Refunds take 5 day
 await client.collections.from('notes').search({ queryEmbedding: q, model, trust: 'user' });
 ```
 
+### AI credits and the OpenAI-compatible API
+
+A project's own provider key always wins. Without one, the workspace's prepaid AI credit can pay (bought in Console → Settings → Billing).
+
+```ts
+const { data: credits } = await client.ai.credits();
+// { available, active, balanceUsd, monthlyCapUsd, spentThisMonthUsd, ownKeys, creditProviders }
+
+try {
+  unwrap(await client.ai.chat({ messages }));
+} catch (e) {
+  if (e instanceof NestCoreError && e.isCreditsExhausted) {
+    // e.reason: 'balance' | 'spend_cap'. Don't retry: offer e.buyUrl, or adding your own key.
+  }
+}
+
+// Any OpenAI client works against the gateway (anon key as `apikey`, the user's token as the API key)
+new OpenAI({ baseURL: client.ai.openaiBaseUrl, apiKey: accessToken, defaultHeaders: { apikey: anonKey } });
+```
+
 ## Realtime
 
 Browsers can't set WebSocket request headers, so the API key is sent via the

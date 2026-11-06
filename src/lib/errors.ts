@@ -29,6 +29,30 @@ export class NestCoreError extends Error {
     const u = this.details?.upgradeUrl;
     return typeof u === 'string' ? u : undefined;
   }
+
+  /**
+   * 402: an AI call paid from the workspace's prepaid credit found none left
+   * (`reason` `balance`) or hit the monthly cap (`spend_cap`). Don't retry:
+   * offer `buyUrl`, or adding the project's own provider key.
+   */
+  get isCreditsExhausted(): boolean {
+    return this.code === ProjectErrorCodes.CREDITS_EXHAUSTED;
+  }
+
+  /**
+   * Why the call was refused, when the API said: `balance` | `spend_cap` for
+   * CREDITS_EXHAUSTED, the quota reason (e.g. `ai_collections`) for QUOTA_EXCEEDED.
+   */
+  get reason(): string | undefined {
+    const r = this.details?.reason;
+    return typeof r === 'string' ? r : undefined;
+  }
+
+  /** 402 CREDITS_EXHAUSTED: where to buy more AI credit. */
+  get buyUrl(): string | undefined {
+    const u = this.details?.buyUrl;
+    return typeof u === 'string' ? u : undefined;
+  }
 }
 
 /** @deprecated Renamed to {@link NestCoreError}; kept so existing `instanceof` checks keep working. */
@@ -82,8 +106,16 @@ export const AuthLimitCodes = {
  * the private backend of one PC running NestCore Agent.
  */
 export const ProjectErrorCodes = {
-  /** 402: a plan limit was reached. `details` has quota, plan, limit, usage and, for projects, kind/reason/upgradeUrl. */
+  /**
+   * 402: a plan limit was reached. `details` has quota, plan, limit, usage and, for projects, kind/reason/upgradeUrl
+   * (`reason: 'ai_collections'` = the plan's collections per project).
+   */
   QUOTA_EXCEEDED: 'QUOTA_EXCEEDED',
+  /**
+   * 402: an AI call paid from prepaid credit found none left. `details`: reason (`balance` | `spend_cap`),
+   * balanceUsd, monthlyCapUsd, spentThisMonthUsd, buyUrl. See {@link CreditsExhaustedDetails}.
+   */
+  CREDITS_EXHAUSTED: 'CREDITS_EXHAUSTED',
   /** 423: the project is paused (downgrade or owner) or compromised (kill switch). Nothing was deleted. */
   PROJECT_PAUSED: 'PROJECT_PAUSED',
   /** 403: not allowed on an Agent project (only the agent schema, agent-* buckets and the agent functions). */
@@ -91,3 +123,17 @@ export const ProjectErrorCodes = {
   /** 409: agent-only operation (agent template, agent functions) on an App project. */
   NOT_AN_AGENT_PROJECT: 'NOT_AN_AGENT_PROJECT',
 } as const;
+
+/** `balance`: no credit left; `spend_cap`: the workspace's monthly AI credit cap is reached. */
+export type CreditsExhaustedReason = 'balance' | 'spend_cap';
+
+/** The body of a 402 `CREDITS_EXHAUSTED` (in `error.details` / `NestCoreError.details`). */
+export interface CreditsExhaustedDetails {
+  code: 'CREDITS_EXHAUSTED';
+  reason: CreditsExhaustedReason;
+  message: string;
+  balanceUsd: number;
+  monthlyCapUsd: number | null;
+  spentThisMonthUsd: number;
+  buyUrl: string;
+}

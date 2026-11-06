@@ -1,6 +1,6 @@
 // AI client request shapes and error parsing, with a mocked fetch — no network.
 // Run after `npm run build`: node test/ai.test.mjs (or `npm test`)
-import { createClient, memoryAdapter } from '../dist/index.mjs';
+import { createClient, memoryAdapter, unwrap, NestCoreError, ProjectErrorCodes } from '../dist/index.mjs';
 
 let passed = 0, failed = 0;
 const ok = (n, c) => { if (c) { passed++; console.log(`  ✓ ${n}`); } else { failed++; console.log(`  ✗ ${n}`); } };
@@ -69,6 +69,32 @@ const main = async () => {
   ok('collection search({ queryEmbedding }) sends vector + model + trust, no query', !('query' in cs) && cs.queryEmbedding.length === 3 && cs.trust[0] === 'user' && cs.hybrid === false);
   await c.collections.from('kb').search('refunds', { k: 2 });
   ok('collection search(text, opts) still works', body('/kb/search').query === 'refunds' && body('/kb/search').k === 2);
+
+  console.log('\n── AI credits, OpenAI-compatible URL, CREDITS_EXHAUSTED ──');
+  routes['/ai/v1/credits'] = () => ({ json: { available: false, active: true, balanceUsd: 0, monthlyCapUsd: 10, spentThisMonthUsd: 10, ownKeys: [], creditProviders: ['gemini'] } });
+  const cr = await c.ai.credits();
+  ok('ai.credits() GETs /api/project/demo/ai/v1/credits', last('/ai/v1/credits').path === '/api/project/demo/ai/v1/credits' && last('/ai/v1/credits').method === 'GET'
+    && cr.data?.available === false && cr.data.monthlyCapUsd === 10 && cr.data.creditProviders[0] === 'gemini');
+  ok('ai.openaiBaseUrl', c.ai.openaiBaseUrl === 'http://api.test/api/project/demo/ai/openai/v1');
+  const exhausted = { statusCode: 402, error: 'Payment Required', code: 'CREDITS_EXHAUSTED', reason: 'balance', message: 'No AI credit left',
+    balanceUsd: 0, monthlyCapUsd: null, spentThisMonthUsd: 2, buyUrl: 'https://nestcore.io/settings/billing?ref=credits' };
+  routes['/api/project/demo/ai/v1/chat'] = () => ({ status: 402, json: exhausted });
+  const ce = await c.ai.chat({ messages: [{ role: 'user', content: 'hi' }] });
+  ok('402 CREDITS_EXHAUSTED keeps code, status and details', ce.error?.code === ProjectErrorCodes.CREDITS_EXHAUSTED && ce.error.status === 402 && ce.error.details.reason === 'balance');
+  let ceErr;
+  try { unwrap(ce); } catch (e) { ceErr = e; }
+  ok('unwrap → NestCoreError.isCreditsExhausted + reason + buyUrl', ceErr instanceof NestCoreError && ceErr.isCreditsExhausted && ceErr.reason === 'balance' && ceErr.buyUrl === exhausted.buyUrl);
+  const ceStream = [];
+  for await (const ev of c.ai.chatStream({ messages: [{ role: 'user', content: 'hi' }] })) ceStream.push(ev);
+  ok('a credit-refused stream is one error event with details', ceStream.length === 1 && ceStream[0].code === 'CREDITS_EXHAUSTED' && ceStream[0].details?.reason === 'balance');
+  routes['/threads/t1/run'] = () => ({ status: 402, json: exhausted });
+  const runEv = [];
+  for await (const ev of c.ai.threads.from('t1').run({ input: 'hi' })) runEv.push(ev);
+  ok('a credit-refused thread run is one error event with details', runEv.length === 1 && runEv[0].code === 'CREDITS_EXHAUSTED' && runEv[0].details?.buyUrl === exhausted.buyUrl);
+  routes['/ai/v1/collections'] = () => ({ status: 402, json: { statusCode: 402, code: 'QUOTA_EXCEEDED', reason: 'ai_collections', message: 'Collection limit reached' } });
+  let colErr;
+  try { unwrap(await c.collections.create({ name: 'x' })); } catch (e) { colErr = e; }
+  ok('QUOTA_EXCEEDED ai_collections exposes reason', colErr?.code === 'QUOTA_EXCEEDED' && colErr.reason === 'ai_collections' && !colErr.isCreditsExhausted);
 
   console.log(`\nRESULT: ${passed} passed, ${failed} failed\n`);
   process.exit(failed ? 1 : 0);
