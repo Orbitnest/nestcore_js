@@ -9,11 +9,25 @@ import type { ApiResult } from '../types';
 export class NestCoreError extends Error {
   readonly code?: string;
   readonly status?: number;
-  constructor(message: string, opts: { code?: string; status?: number } = {}) {
+  /** The API's error body, e.g. QUOTA_EXCEEDED's `quota`/`plan`/`limit`/`upgradeUrl`. */
+  readonly details?: Record<string, unknown>;
+  constructor(message: string, opts: { code?: string; status?: number; details?: Record<string, unknown> } = {}) {
     super(message);
     this.name = 'NestCoreError';
     this.code = opts.code;
     this.status = opts.status;
+    this.details = opts.details;
+  }
+
+  /** 423: the project is paused (plan limit or owner) or compromised (kill switch). */
+  get isProjectPaused(): boolean {
+    return this.code === ProjectErrorCodes.PROJECT_PAUSED;
+  }
+
+  /** 402 QUOTA_EXCEEDED: where to send the user to upgrade, when the API gave one. */
+  get upgradeUrl(): string | undefined {
+    const u = this.details?.upgradeUrl;
+    return typeof u === 'string' ? u : undefined;
   }
 }
 
@@ -43,6 +57,7 @@ export function unwrap<T>(result: ApiResult<T>): T {
     throw new NestCoreError(result.error.message, {
       code: result.error.code,
       status: result.error.status,
+      details: result.error.details as Record<string, unknown> | undefined,
     });
   }
   return result.data as T;
@@ -59,4 +74,20 @@ export const AuthLimitCodes = {
   OTP_REQUEST_LIMIT: 'OTP_REQUEST_LIMIT',
   /** Too many wrong passwords: the email is locked for the lockout duration. */
   ACCOUNT_LOCKED: 'ACCOUNT_LOCKED',
+} as const;
+
+/**
+ * `error.code` values about the project itself (any endpoint can answer them).
+ * Project kinds: an App project is a backend for an app; an Agent project is
+ * the private backend of one PC running NestCore Agent.
+ */
+export const ProjectErrorCodes = {
+  /** 402: a plan limit was reached. `details` has quota, plan, limit, usage and, for projects, kind/reason/upgradeUrl. */
+  QUOTA_EXCEEDED: 'QUOTA_EXCEEDED',
+  /** 423: the project is paused (downgrade or owner) or compromised (kill switch). Nothing was deleted. */
+  PROJECT_PAUSED: 'PROJECT_PAUSED',
+  /** 403: not allowed on an Agent project (only the agent schema, agent-* buckets and the agent functions). */
+  AGENT_PROJECT_RESTRICTED: 'AGENT_PROJECT_RESTRICTED',
+  /** 409: agent-only operation (agent template, agent functions) on an App project. */
+  NOT_AN_AGENT_PROJECT: 'NOT_AN_AGENT_PROJECT',
 } as const;
