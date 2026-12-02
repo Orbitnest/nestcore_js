@@ -7,7 +7,7 @@ import { LoggingClient } from './lib/logging';
 import { EnvironmentClient } from './lib/environment';
 import { StorageClient } from './lib/storage';
 import { RealtimeClient } from './lib/realtime';
-import { AnalyticsClient } from './lib/analytics';
+import { AnalyticsClient, type AnalyticsOptions } from './lib/analytics';
 import { AiClient } from './lib/ai';
 import { MemoryClient, CollectionsClient } from './lib/ai-data';
 import type { NestCoreConfig } from './types';
@@ -23,6 +23,7 @@ export * from './lib/analytics';
 export * from './lib/ai';
 export * from './lib/ai-data';
 export { generateTypes, type GenerateTypesOptions } from './lib/typegen';
+export { SDK_VERSION } from './lib/version';
 export { validatePath, sanitizePath, validateRequired } from './lib/validation';
 export { NestCoreError, OrbitNestError, unwrap, AuthLimitCodes, ProjectErrorCodes, type CreditsExhaustedReason, type CreditsExhaustedDetails } from './lib/errors';
 export { isMfaChallenge, type MfaChallenge, type MfaFactor } from './lib/auth';
@@ -136,7 +137,17 @@ export interface NestCoreClient {
  * ```
  */
 export function createClient(
-  config: NestCoreConfig & { realtimeOptions?: RealtimeOptions; storage?: StorageAdapter },
+  config: NestCoreConfig & {
+    realtimeOptions?: RealtimeOptions;
+    storage?: StorageAdapter;
+    /**
+     * Analytics settings. Automatic events (`first_open`, `app_open`,
+     * sessions, page views) are on by default in browsers and React Native;
+     * `{ autoTrack: false }` turns them off. In React Native pass
+     * `{ storage: AsyncStorage, appState: AppState, platform: Platform }`.
+     */
+    analytics?: AnalyticsOptions;
+  },
 ): NestCoreClient {
   if (!config.apiKey) {
     throw new Error('NestCore: apiKey is required');
@@ -186,7 +197,7 @@ export function createClient(
     storage: new StorageClient(httpClient),
     channel: (name: string) => realtimeClient.channel(name),
     realtime: realtimeClient,
-    analytics: new AnalyticsClient(httpClient),
+    analytics: new AnalyticsClient(httpClient, config.analytics, { fallbackStorage: config.storage }),
     ai: new AiClient(httpClient),
     memory: new MemoryClient(httpClient),
     collections: new CollectionsClient(httpClient),
